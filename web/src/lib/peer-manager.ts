@@ -14,7 +14,7 @@ import { probePublicIp } from "./ice";
 import { LogStore } from "./log-store";
 import { Message } from "./message";
 import { MessageTransfer } from "./message-transfer";
-import { describeReport, runNetworkTest } from "./network-test";
+import { describeReport, runNetworkTest, type NetworkReport } from "./network-test";
 import { RESULT_EVENT, toPunchResult, type PunchResult } from "./punch-result";
 import { toRelayMessage, type RelayMessage, type Route } from "./relay";
 import { SIGNAL_EVENT, SupabaseRelay } from "./supabase-relay";
@@ -30,6 +30,8 @@ const WATCH_INTERVAL_MS = 1000;
 const DISCONNECT_GRACE_MS = 30_000;
 /** 화면 공유를 멈췄다는 알림 (tcp로 보내는 Message.notice) */
 const SCREEN_OFF = "screen:off";
+/** Backend 서버가 로비에 알리는 device 값 (backend/src/signaling.ts). 목록에는 보이지 않고 펀칭 시험에만 쓴다. */
+const SERVER_DEVICE: string = "서버";
 
 /** 연결을 맺는 중인 시도 한 건. 같은 상대와 같은 종류에서는 하나만 진행한다. */
 interface Attempt {
@@ -63,8 +65,6 @@ export interface PeerView {
   rtt?: number;
   /** 마지막 파일 보내기 결과 */
   fileNote?: { ok: boolean; text: string };
-  /** Backend 서버가 알려 준 펀칭 확인 결과. 뒤이은 연결 실패에 덮어써지지 않게 따로 둔다. */
-  punchNote?: { ok: boolean; text: string };
   /** 내가 이 상대에게 화면을 공유하는 중 */
   sharing?: boolean;
   /** 화면 공유 시작·중지 안내 */
@@ -95,12 +95,26 @@ export interface ChatMessage {
   text: string;
 }
 
+/** 시험의 상태. 화면에서는 불 색으로 보여 준다. */
+export type TestStatus = "idle" | "running" | "ok" | "fail";
+
+export interface TestState {
+  status: TestStatus;
+  /** 실패한 이유. status가 fail일 때만 있다. */
+  reason?: string;
+}
+
+/** Backend 서버가 로비 목록에 있는지. checking: 목록을 아직 받지 못함 */
+export type ServerStatus = "checking" | "online" | "offline";
+
 export interface Snapshot {
   me: PeerInfo;
   lobby: string;
   ipProbed: boolean;
-  /** 네트워크 시험이 진행 중인지 */
-  networkTesting: boolean;
+  networkCheck: TestState;
+  punchTest: TestState;
+  server: ServerStatus;
+  /** 접속 중인 기기. Backend 서버는 뺀다. */
   peers: readonly PeerInfo[];
   views: Readonly<Record<string, PeerView>>;
   files: readonly ReceivedFile[];
@@ -131,7 +145,13 @@ export class PeerManager {
   private readonly shares = new Map<string, MediaStream>();
   /** 연결이 connected가 아니게 된 시각 (복구를 기다리는 중인 연결). 키는 `상대 id:종류` */
   private readonly unstableSince = new Map<string, number>();
-  private networkTesting = false;
+  private networkCheck: TestState = { status: "idle" };
+  private punchTest: TestState = { status: "idle" };
+  /** 마지막 펀칭 시험. 서버의 결과가 이 시험의 것인지 확인하는 데 쓴다. */
+  private punchRun: { serverId: string } | null = null;
+  /** 결과를 받아 그만둔 연결의 sid. 남은 진행 로그를 버린다. */
+  private readonly mutedSids: Set<string> = new Set<string>();
+  private presenceSynced: boolean = false;
   /** 로그를 DB에 넣는다. 로비를 열 때 만든다. */
   private logStore: LogStore | null = null;
   /** 상대 id → 내가 마지막으로 건 tcp 연결의 sid. 서버의 결과가 내 것인지 확인하는 데 쓴다. */
@@ -198,6 +218,7 @@ export class PeerManager {
         const info = toPeerInfo(key, metas[metas.length - 1]);
         if (info) this.peers.set(key, info);
       }
+      this.presenceSynced = true;
       this.emit();
     });
 
@@ -242,6 +263,7 @@ export class PeerManager {
     this.logStore = null;
     this.peers.clear();
     this.subscribed = false;
+    this.presenceSynced = false;
     const db = this.db;
     this.db = null;
     this.channel = null;
@@ -267,6 +289,9 @@ export class PeerManager {
     this.transfers.clear();
     this.unstableSince.clear();
     this.sentSids.clear();
+    this.punchRun = null;
+    this.networkCheck = { status: "idle" };
+    this.punchTest = { status: "idle" };
     this.views.clear();
     for (const f of this.files) URL.revokeObjectURL(f.url);
     this.files = [];
@@ -280,20 +305,57 @@ export class PeerManager {
     return Boolean(this.me.ip && peer.ip && this.me.ip === peer.ip);
   }
 
-  /** 이 네트워크에서 UDP가 열려 있는지, 공인 포트가 일정한지 확인하고 결과를 로그에 남긴다 */
+  /** 네트워크 검증: UDP가 열려 있고 공인 포트가 일정하면 성공. 결과는 로그에도 남긴다. */
   testNetwork(): void {
-    if (this.networkTesting) return;
-    this.networkTesting = true;
-    this.log("네트워크 시험 시작 (공개 STUN 서버 3곳)");
-    this.emit();
-    this.run(async () => {
+    if (this.networkCheck.status === "running") return;
+    this.networkCheck = { status: "running" };
+    this.log("[네트워크 검증] 시작 (공개 STUN 서버 3곳)");
+    this.run(async (): Promise<void> => {
       try {
-        for (const line of describeReport(await runNetworkTest())) this.log(`[네트워크 시험] ${line}`);
-      } finally {
-        this.networkTesting = false;
-        this.emit();
+        const report: NetworkReport = await runNetworkTest();
+        for (const line of describeReport(report)) this.log(`[네트워크 검증] ${line}`);
+        this.finishNetworkCheck(report.verdict === "same", report.conclusion);
+      } catch (e) {
+        this.finishNetworkCheck(false, errorMessage(e));
       }
     });
+  }
+
+  private finishNetworkCheck(ok: boolean, reason: string): void {
+    this.networkCheck = ok ? { status: "ok" } : { status: "fail", reason };
+    this.log(ok ? "[네트워크 검증] 성공" : `[네트워크 검증] 실패 - ${reason}`);
+  }
+
+  /** 펀칭 시험: Backend 서버에 연결을 걸고, 서버가 알려 주는 결과로 성공과 실패를 정한다. */
+  testPunch(): void {
+    const server: PeerInfo | undefined = this.findServer();
+    if (!server || this.punchTest.status === "running") return;
+    const current: { serverId: string } = { serverId: server.id };
+    this.punchRun = current;
+    this.punchTest = { status: "running" };
+    this.log("[펀칭 시험] 시작");
+    this.run(async (): Promise<void> => {
+      let cause: string | undefined;
+      try {
+        await this.open(server.id, "tcp");
+        cause = this.views.get(server.id)?.reason;
+      } catch (e) {
+        cause = errorMessage(e);
+      }
+      // 연결 시도가 끝날 때까지 서버의 결과가 오지 않은 경우
+      if (this.punchRun === current && this.punchTest.status === "running") {
+        this.finishPunchTest(false, `서버의 결과를 받지 못함${cause ? `: ${cause}` : ""}`, this.sentSids.get(server.id) ?? null);
+      }
+    });
+  }
+
+  private finishPunchTest(ok: boolean, reason: string, sid: string | null): void {
+    this.punchTest = ok ? { status: "ok" } : { status: "fail", reason };
+    this.log(`[펀칭 시험] ${ok ? "성공" : "실패"} - ${reason}`, sid);
+  }
+
+  private findServer(): PeerInfo | undefined {
+    return [...this.peers.values()].find((p: PeerInfo): boolean => p.device === SERVER_DEVICE);
   }
 
   /** 상대와 맺어 둔 연결. 없으면 undefined */
@@ -422,17 +484,26 @@ export class PeerManager {
     this.log(`[${this.tag(peerId)}] ${type} 연결 시도 (${MODE_TEXT[local ? "local" : "punch"]})`, attempt.route.sid);
     if (type === "tcp") {
       this.sentSids.set(peerId, attempt.route.sid);
-      this.setView(peerId, { state: "connecting", reason: undefined, mode: local ? "local" : "punch", punchNote: undefined });
+      this.setView(peerId, { state: "connecting", reason: undefined, mode: local ? "local" : "punch" });
     }
     await this.establish(peerId, type, attempt, local);
   }
 
-  /** Backend 서버의 펀칭 확인 결과. 내가 마지막으로 건 연결의 것만 받는다 (로비는 누구나 보낼 수 있다). */
+  /** Backend 서버의 펀칭 확인 결과. 펀칭 시험에서 내가 건 연결의 것만 받는다 (로비는 누구나 보낼 수 있다). */
   private onPunchResult(result: PunchResult): void {
-    if (this.sentSids.get(result.from) !== result.sid) return;
-    const text: string = `펀칭 확인: ${result.ok ? "성공" : "실패"} - ${result.reason}`;
-    this.log(`[${this.tag(result.from)}] ${text}`, result.sid);
-    this.setView(result.from, { punchNote: { ok: result.ok, text } });
+    if (this.punchRun?.serverId !== result.from || this.sentSids.get(result.from) !== result.sid) return;
+    if (result.ok) this.abandon(result.from, result.sid);
+    this.finishPunchTest(result.ok, result.reason, result.sid);
+  }
+
+  /** 서버와는 DataChannel이 열리지 않는다. 성공한 뒤에도 두면 "시간 초과" 실패가 로그에 뒤따르므로 그만둔다. */
+  private abandon(peerId: string, sid: string): void {
+    const key: string = relayKey(peerId, "tcp");
+    const attempt: Attempt | undefined = this.attempts.get(key);
+    if (attempt?.route.sid !== sid) return;
+    this.mutedSids.add(sid);
+    this.attempts.delete(key);
+    this.relay?.cancel(attempt.route);
   }
 
   /** 상대가 보낸 offer/answer를 알맞은 중계에 넘긴다 */
@@ -696,7 +767,9 @@ export class PeerManager {
   /** 연결 한 건이 진행되는 과정을 로그에 남기는 함수. 어느 상대의 어느 종류인지 앞에 붙인다. */
   private connLog(peerId: string, type: ConnectionType, sid: string): (message: string) => void {
     const tag = this.tag(peerId);
-    return (message) => this.log(`[${tag}] ${type}: ${message}`, sid);
+    return (message) => {
+      if (!this.mutedSids.has(sid)) this.log(`[${tag}] ${type}: ${message}`, sid);
+    };
   }
 
   private tag(peerId: string): string {
@@ -727,8 +800,10 @@ export class PeerManager {
       me: { ...this.me },
       lobby: this.lobby,
       ipProbed: this.ipProbed,
-      networkTesting: this.networkTesting,
-      peers: [...this.peers.values()],
+      networkCheck: this.networkCheck,
+      punchTest: this.punchTest,
+      server: !this.subscribed || !this.presenceSynced ? "checking" : this.findServer() ? "online" : "offline",
+      peers: [...this.peers.values()].filter((p: PeerInfo): boolean => p.device !== SERVER_DEVICE),
       views,
       files: this.files,
       messages: this.messages,
