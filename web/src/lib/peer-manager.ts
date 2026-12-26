@@ -11,9 +11,11 @@ import type { VideoPunchConnection } from "./video-punch-connection";
 import { formatBytes } from "./format";
 import { deviceLabel, newId, randomName } from "./identity";
 import { probePublicIp } from "./ice";
+import { LogStore } from "./log-store";
 import { Message } from "./message";
 import { MessageTransfer } from "./message-transfer";
 import { describeReport, runNetworkTest } from "./network-test";
+import { RESULT_EVENT, toPunchResult, type PunchResult } from "./punch-result";
 import { toRelayMessage, type RelayMessage, type Route } from "./relay";
 import { SIGNAL_EVENT, SupabaseRelay } from "./supabase-relay";
 
@@ -61,6 +63,8 @@ export interface PeerView {
   rtt?: number;
   /** 마지막 파일 보내기 결과 */
   fileNote?: { ok: boolean; text: string };
+  /** Backend 서버가 알려 준 펀칭 확인 결과. 뒤이은 연결 실패에 덮어써지지 않게 따로 둔다. */
+  punchNote?: { ok: boolean; text: string };
   /** 내가 이 상대에게 화면을 공유하는 중 */
   sharing?: boolean;
   /** 화면 공유 시작·중지 안내 */
@@ -128,6 +132,10 @@ export class PeerManager {
   /** 연결이 connected가 아니게 된 시각 (복구를 기다리는 중인 연결). 키는 `상대 id:종류` */
   private readonly unstableSince = new Map<string, number>();
   private networkTesting = false;
+  /** 로그를 DB에 넣는다. 로비를 열 때 만든다. */
+  private logStore: LogStore | null = null;
+  /** 상대 id → 내가 마지막으로 건 tcp 연결의 sid. 서버의 결과가 내 것인지 확인하는 데 쓴다. */
+  private readonly sentSids: Map<string, string> = new Map<string, string>();
   private readonly listeners = new Set<() => void>();
   private files: ReceivedFile[] = [];
   private messages: ChatMessage[] = [];
@@ -180,6 +188,7 @@ export class PeerManager {
     this.db = db;
     this.channel = channel;
     this.relay = new SupabaseRelay(channel, this.me.id);
+    this.logStore = new LogStore(db, this.me.id);
 
     channel.on("presence", { event: "sync" }, () => {
       if (!alive()) return;
@@ -196,6 +205,12 @@ export class PeerManager {
       if (!alive()) return;
       const message = toRelayMessage(payload);
       if (message && message.to === this.me.id) this.run(() => this.handleSignal(message));
+    });
+
+    channel.on("broadcast", { event: RESULT_EVENT }, ({ payload }): void => {
+      if (!alive()) return;
+      const result: PunchResult | null = toPunchResult(payload);
+      if (result && result.to === this.me.id) this.onPunchResult(result);
     });
 
     channel.subscribe((status) => {
@@ -223,6 +238,8 @@ export class PeerManager {
   stop(): void {
     this.gen++;
     this.close();
+    this.logStore?.stop();
+    this.logStore = null;
     this.peers.clear();
     this.subscribed = false;
     const db = this.db;
@@ -249,6 +266,7 @@ export class PeerManager {
     this.conns.clear();
     this.transfers.clear();
     this.unstableSince.clear();
+    this.sentSids.clear();
     this.views.clear();
     for (const f of this.files) URL.revokeObjectURL(f.url);
     this.files = [];
@@ -401,9 +419,20 @@ export class PeerManager {
     // 연결 방식은 거는 쪽만 정한다: 상대 공인 IP가 내 공인 IP와 같으면 같은 네트워크 방식
     const local = peer ? this.isSameNetwork(peer) : false;
     const attempt = this.newAttempt(peerId, type, newId(), true);
-    this.log(`[${this.tag(peerId)}] ${type} 연결 시도 (${MODE_TEXT[local ? "local" : "punch"]})`);
-    if (type === "tcp") this.setView(peerId, { state: "connecting", reason: undefined, mode: local ? "local" : "punch" });
+    this.log(`[${this.tag(peerId)}] ${type} 연결 시도 (${MODE_TEXT[local ? "local" : "punch"]})`, attempt.route.sid);
+    if (type === "tcp") {
+      this.sentSids.set(peerId, attempt.route.sid);
+      this.setView(peerId, { state: "connecting", reason: undefined, mode: local ? "local" : "punch", punchNote: undefined });
+    }
     await this.establish(peerId, type, attempt, local);
+  }
+
+  /** Backend 서버의 펀칭 확인 결과. 내가 마지막으로 건 연결의 것만 받는다 (로비는 누구나 보낼 수 있다). */
+  private onPunchResult(result: PunchResult): void {
+    if (this.sentSids.get(result.from) !== result.sid) return;
+    const text: string = `펀칭 확인: ${result.ok ? "성공" : "실패"} - ${result.reason}`;
+    this.log(`[${this.tag(result.from)}] ${text}`, result.sid);
+    this.setView(result.from, { punchNote: { ok: result.ok, text } });
   }
 
   /** 상대가 보낸 offer/answer를 알맞은 중계에 넘긴다 */
@@ -443,7 +472,7 @@ export class PeerManager {
       const handshake: Handshake = { relay: this.relay, route: attempt.route, isCaller: attempt.isCaller, offer };
       switch (type) {
         case "tcp": {
-          const conn = await ConnectionFactory.creators.tcp(handshake, local, this.connLog(peerId, type));
+          const conn = await ConnectionFactory.creators.tcp(handshake, local, this.connLog(peerId, type, attempt.route.sid));
           if (superseded()) {
             conn.connection.close();
             return false;
@@ -452,7 +481,7 @@ export class PeerManager {
           return true;
         }
         case "udp": {
-          const conn = await ConnectionFactory.creators.udp(handshake, local, this.connLog(peerId, type));
+          const conn = await ConnectionFactory.creators.udp(handshake, local, this.connLog(peerId, type, attempt.route.sid));
           if (superseded()) {
             conn.connection.close();
             return false;
@@ -469,7 +498,7 @@ export class PeerManager {
     } catch (e) {
       if (superseded()) return false; // 새 시도로 바뀌어 중단된 것이므로 알리지 않는다
       const reason = errorMessage(e);
-      this.log(`[${this.tag(peerId)}] ${type} 연결 실패: ${reason}`);
+      this.log(`[${this.tag(peerId)}] ${type} 연결 실패: ${reason}`, attempt.route.sid);
       if (type === "tcp") this.setView(peerId, { state: "failed", reason });
       else this.setView(peerId, { screenNote: `영상 연결 실패: ${reason}` });
       return false;
@@ -665,18 +694,20 @@ export class PeerManager {
   }
 
   /** 연결 한 건이 진행되는 과정을 로그에 남기는 함수. 어느 상대의 어느 종류인지 앞에 붙인다. */
-  private connLog(peerId: string, type: ConnectionType): (message: string) => void {
+  private connLog(peerId: string, type: ConnectionType, sid: string): (message: string) => void {
     const tag = this.tag(peerId);
-    return (message) => this.log(`[${tag}] ${type}: ${message}`);
+    return (message) => this.log(`[${tag}] ${type}: ${message}`, sid);
   }
 
   private tag(peerId: string): string {
     return this.peers.get(peerId)?.name ?? peerId;
   }
 
-  private log(msg: string): void {
+  /** 화면 로그에 남기고 DB에도 넣는다. sid는 연결 한 건에 속한 줄일 때 붙인다. */
+  private log(msg: string, sid: string | null = null): void {
     this.logs = [...this.logs, `[${new Date().toLocaleTimeString()}] ${msg}`].slice(-MAX_LOGS);
     console.log(msg);
+    this.logStore?.add(msg, sid);
     this.emit();
   }
 

@@ -60,6 +60,7 @@ function PeerItem({ peer, view, sameNetwork, onConnect, onPing, onSendFile, onSe
         </div>
         <div className="label">{[peer.device, peer.ip].filter(Boolean).join(" · ")}</div>
         {view && <StatusLine view={view} sameNetwork={sameNetwork} />}
+        {view?.punchNote && <div className={`status ${view.punchNote.ok ? "ok" : "err"}`}>{view.punchNote.text}</div>}
         {view?.state === "connected" && <FileLine view={view} />}
       </div>
       <PeerButton
