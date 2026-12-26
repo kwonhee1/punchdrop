@@ -20,9 +20,10 @@ h2 { font-size: 14px; color: var(--muted); margin: 0 0 8px; font-weight: 600; }
 .me { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .me .right { text-align: right; }
 .label { font-size: 12px; color: var(--muted); }
-.tests { flex-basis: 100%; border-top: 1px solid var(--line); padding-top: 6px; }
-.test { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 4px 0; }
-.test .status { flex-basis: 100%; margin-top: 0; }
+.tests { flex-basis: 100%; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: flex-start; column-gap: 12px; text-align: right; }
+.test { display: grid; grid-template-columns: auto auto; align-items: center; column-gap: 8px; }
+.test .label { grid-column: 2; text-align: center; }
+.tests .status { flex-basis: 100%; }
 .lamp { flex: none; width: 12px; height: 12px; border-radius: 50%; background: var(--line); }
 .lamp.running { background: var(--warn); }
 .lamp.ok { background: var(--ok); }

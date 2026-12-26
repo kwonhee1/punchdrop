@@ -19,20 +19,22 @@ export function MeCard({ manager, snapshot }: { manager: PeerManager; snapshot: 
         <div className="label">{lobby}</div>
       </div>
       <div className="tests">
-        <TestRow name="네트워크 검증" state={networkCheck} onRun={(): void => manager.testNetwork()} />
-        <TestRow
+        <TestButton name="네트워크 검증" state={networkCheck} onRun={(): void => manager.testNetwork()} />
+        <TestButton
           name="펀칭 시험"
           state={punchTest}
           disabled={server !== "online"}
           note={SERVER_NOTE[server]}
           onRun={(): void => manager.testPunch()}
         />
+        <FailLine name="네트워크 검증" state={networkCheck} />
+        <FailLine name="펀칭 시험" state={punchTest} />
       </div>
     </section>
   );
 }
 
-interface TestRowProps {
+interface TestButtonProps {
   name: string;
   state: TestState;
   disabled?: boolean;
@@ -40,18 +42,26 @@ interface TestRowProps {
   onRun: () => void;
 }
 
-/** 불, 버튼 한 줄. 실패하면 아래에 이유를 빨간 줄로 보여 준다. */
-function TestRow({ name, state, disabled = false, note = null, onRun }: TestRowProps): JSX.Element {
-  const running: boolean = state.status === "running";
+/** 불과 버튼 하나. 안내("서버 없음")는 버튼 아래에 보여 준다. 시험 중에는 글자를 바꾸지 않고 불 색으로 알린다. */
+function TestButton({ name, state, disabled = false, note = null, onRun }: TestButtonProps): JSX.Element {
   const lampText: string = LAMP_TEXT[state.status];
   return (
     <div className="test">
       <span className={`lamp ${state.status}`} role="img" aria-label={`${name}: ${lampText}`} title={lampText} />
-      <button className="ghost" onClick={onRun} disabled={disabled || running}>
-        {running ? `${name} 중…` : name}
+      <button className="ghost" onClick={onRun} disabled={disabled || state.status === "running"}>
+        {name}
       </button>
       {note && <span className="label">{note}</span>}
-      {state.status === "fail" && <div className="status err">{state.reason}</div>}
+    </div>
+  );
+}
+
+/** 실패한 시험의 이유를 빨간 줄로 보여 준다. */
+function FailLine({ name, state }: { name: string; state: TestState }): JSX.Element | null {
+  if (state.status !== "fail") return null;
+  return (
+    <div className="status err">
+      {name}: {state.reason}
     </div>
   );
 }
