@@ -1,0 +1,21 @@
+# 공인 IP를 직접 가진 Linux 서버에서 실행한다: cp .env.example .env 로 값을 채우고 docker compose up -d --build
+# 방화벽에서 UDP_PORTS의 UDP 포트를 열어야 한다.
+services:
+  punch:
+    build: .
+    # host 네트워크를 써야 client의 주소·포트와 서버가 보내는 포트가 바뀌지 않는다.
+    # Mac·Windows의 Docker Desktop에서는 주소가 바뀔 수 있어 판정을 믿을 수 없다.
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      SUPABASE_URL: ${SUPABASE_URL:?.env에 SUPABASE_URL을 넣으세요}
+      SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_PUBLISHABLE_KEY:?.env에 SUPABASE_PUBLISHABLE_KEY를 넣으세요}
+      PUBLIC_IP: ${PUBLIC_IP:?.env에 PUBLIC_IP를 넣으세요}
+      UDP_PORTS: ${UDP_PORTS:-40000,40001}
+      SERVER_NAME: ${SERVER_NAME:-Backend 서버}
+      LOG_PACKET_HEX: ${LOG_PACKET_HEX:-false}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
