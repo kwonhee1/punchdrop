@@ -22,8 +22,6 @@ import {
 } from "./stun.ts";
 
 export interface Timings {
-  /** answer를 보내기 전에, 먼저 보낸 패킷의 응답을 기다리는 시간 */
-  probeWaitMs: number;
   /** answer를 만든 뒤 이 시간 안에 확인되지 않으면 실패. client의 시간 초과(20초)보다 짧아야 한다. */
   resultTimeoutMs: number;
   /** 왕복은 됐는데 포트가 다를 때, 맞는 후보가 늦게 오는지 더 기다리는 시간 */
@@ -32,16 +30,14 @@ export interface Timings {
   sessionTtlMs: number;
 }
 
-const DEFAULT_TIMINGS: Timings = { probeWaitMs: 1000, resultTimeoutMs: 10_000, mismatchGraceMs: 1000, sessionTtlMs: 30_000 };
+const DEFAULT_TIMINGS: Timings = { resultTimeoutMs: 10_000, mismatchGraceMs: 1000, sessionTtlMs: 30_000 };
 
-/** 먼저 보내기를 되풀이하는 시각 */
-const PROBE_AT_MS: readonly number[] = [0, 200, 500];
 /** peer reflexive 후보의 ICE 우선순위 */
 const CHECK_PRIORITY: number = 1_862_270_975;
 /** 같은 주소로 확인 요청을 다시 보내기까지의 최소 간격 */
 const CHECK_INTERVAL_MS: number = 200;
 
-// 로비는 누구나 쓸 수 있으므로, 남의 주소를 적은 offer로 패킷을 쏟아내지 못하게 막는다
+// 로비는 누구나 쓸 수 있으므로, 세션 수와 세션마다 보내는 패킷 수에 한도를 둔다
 const MAX_SESSIONS: number = 50;
 const MAX_SESSIONS_PER_ADDRESS_PER_MINUTE: number = 10;
 const MAX_CHECKS_PER_SESSION: number = 10;
@@ -97,9 +93,7 @@ interface Session {
   /** offer에 적힌 client의 후보 */
   offered: Endpoint[];
   tieBreaker: Buffer;
-  phase: "probing" | "checking" | "done";
-  probeReplied: boolean;
-  endProbe: () => void;
+  phase: "checking" | "done";
   /** client의 인증된 요청이 온 주소 */
   requestsFrom: Set<string>;
   /** 서버의 요청에 응답이 온 주소 */
@@ -118,7 +112,6 @@ interface Session {
 interface Transaction {
   session: Session;
   to: Endpoint;
-  probe: boolean;
 }
 
 export class PunchServer {
@@ -183,9 +176,7 @@ export class PunchServer {
       remote: { ufrag: offer.ufrag, pwd: offer.pwd },
       offered: offer.candidates,
       tieBreaker: randomBytes(8),
-      phase: "probing",
-      probeReplied: false,
-      endProbe: (): void => undefined,
+      phase: "checking",
       requestsFrom: new Set<string>(),
       confirmed: new Set<string>(),
       lastCheckAt: new Map<string, number>(),
@@ -200,13 +191,8 @@ export class PunchServer {
     };
     this.sessions.set(session.local.ufrag, session);
     session.expiry = setTimeout((): void => this.remove(session), this.timings.sessionTtlMs);
-
-    await this.probe(session, targets);
-    if (this.sessions.get(session.local.ufrag) !== session) return null; // 기다리는 동안 새 offer로 바뀜
-
-    session.phase = "checking";
     session.deadline = setTimeout((): void => this.expire(session), this.timings.resultTimeoutMs);
-    this.note(session, `answer 만듦: 후보 ${this.options.publicIp}:${port.number}, 먼저 보낸 패킷: ${probeText(session)}`);
+    this.note(session, `answer 만듦: 후보 ${this.options.publicIp}:${port.number}`);
     return buildAnswer({ ...session.local, mid: offer.mid, address: this.options.publicIp, port: port.number });
   }
 
@@ -230,28 +216,9 @@ export class PunchServer {
     });
   }
 
-  /** answer를 보내기 전에 client에게 먼저 패킷을 보낸다. 응답이 오거나 시간이 지나면 끝난다. */
-  private async probe(session: Session, targets: Endpoint[]): Promise<void> {
-    const checks: { to: Endpoint; transactionId: Buffer }[] = targets.map((to: Endpoint): { to: Endpoint; transactionId: Buffer } => ({
-      to,
-      transactionId: newTransactionId(),
-    }));
-    const timers: NodeJS.Timeout[] = PROBE_AT_MS.filter((at: number): boolean => at < this.timings.probeWaitMs).map(
-      (at: number): NodeJS.Timeout =>
-        setTimeout((): void => {
-          for (const check of checks) this.sendCheck(session, check.to, check.transactionId, true);
-        }, at),
-    );
-    await new Promise<void>((resolve: () => void): void => {
-      session.endProbe = resolve;
-      timers.push(setTimeout(resolve, this.timings.probeWaitMs));
-    });
-    for (const timer of timers) clearTimeout(timer);
-  }
-
-  private sendCheck(session: Session, to: Endpoint, transactionId: Buffer, probe: boolean): void {
+  private sendCheck(session: Session, to: Endpoint, transactionId: Buffer): void {
     const id: string = transactionId.toString("hex");
-    this.transactions.set(id, { session, to, probe });
+    this.transactions.set(id, { session, to });
     session.transactions.add(id);
     const packet: Buffer = encodeStun({
       cls: "request",
@@ -263,7 +230,7 @@ export class PunchServer {
       ],
       password: session.remote.pwd,
     });
-    this.send(session, session.port, packet, to, probe ? "먼저 보내기" : "확인");
+    this.send(session, session.port, packet, to, "확인");
   }
 
   private send(session: Session, port: Port, packet: Buffer, to: Endpoint, label: string): void {
@@ -326,7 +293,7 @@ export class PunchServer {
     if (now - (session.lastCheckAt.get(key) ?? -CHECK_INTERVAL_MS) < CHECK_INTERVAL_MS) return;
     session.lastCheckAt.set(key, now);
     session.checksSent++;
-    this.sendCheck(session, to, newTransactionId(), false);
+    this.sendCheck(session, to, newTransactionId());
   }
 
   private onResponse(port: Port, message: StunMessage, from: Endpoint): void {
@@ -335,7 +302,7 @@ export class PunchServer {
       this.stray(`← ${endpointKey(from)} 보낸 적 없는 요청의 응답: ${describeStun(message)}`);
       return;
     }
-    const { session, to, probe }: Transaction = transaction;
+    const { session, to }: Transaction = transaction;
     const line: string = `← ${endpointKey(from)} (port ${port.number}) ${describeStun(message)}`;
     if (endpointKey(from) !== endpointKey(to) || !verifyIntegrity(message, session.remote.pwd)) {
       this.note(session, `${line} 보낸 곳과 다르거나 인증 실패, 무시`);
@@ -346,10 +313,6 @@ export class PunchServer {
     if (message.cls === "error") return;
 
     this.warnIfRemapped(session, message);
-    if (probe && session.phase === "probing") {
-      session.probeReplied = true;
-      session.endProbe();
-    }
     session.confirmed.add(endpointKey(to));
     this.evaluate(session);
   }
@@ -391,9 +354,8 @@ export class PunchServer {
     session.phase = "done";
     if (session.deadline) clearTimeout(session.deadline);
     if (session.mismatch) clearTimeout(session.mismatch);
-    const full: string = `${reason} (먼저 보낸 패킷: ${probeText(session)})`;
-    this.note(session, `결과: ${ok ? "성공" : "실패"} - ${full}`);
-    this.options.onResult({ ...session.context, ok, reason: full });
+    this.note(session, `결과: ${ok ? "성공" : "실패"} - ${reason}`);
+    this.options.onResult({ ...session.context, ok, reason });
   }
 
   private reject(context: LogContext, reason: string): null {
@@ -406,7 +368,6 @@ export class PunchServer {
     for (const timer of [session.deadline, session.mismatch, session.expiry]) if (timer) clearTimeout(timer);
     for (const id of session.transactions) this.transactions.delete(id);
     if (this.sessions.get(session.local.ufrag) === session) this.sessions.delete(session.local.ufrag);
-    session.endProbe();
   }
 
   private allowed(address: string): boolean {
@@ -442,5 +403,3 @@ export class PunchServer {
     if (this.strayCount++ < MAX_STRAY_LOGS_PER_MINUTE) this.options.log(message, null);
   }
 }
-
-const probeText = (session: Session): string => (session.probeReplied ? "도착" : "응답 없음");

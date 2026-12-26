@@ -28,7 +28,7 @@ interface FakeClient {
   socket: Socket;
   port: number;
   received: number;
-  /** false면 서버의 요청에 응답하지 않는다 (먼저 들어오는 패킷을 버리는 공유기) */
+  /** false면 서버의 요청에 응답하지 않는다 */
   answering: boolean;
 }
 
@@ -69,7 +69,7 @@ async function startServer(t: TestContext, overrides: Partial<PunchServerOptions
     ports: [0],
     bindAddress: "127.0.0.1",
     allowPrivateTargets: true,
-    timings: { probeWaitMs: 300, resultTimeoutMs: 600, mismatchGraceMs: 100, sessionTtlMs: 2000 },
+    timings: { resultTimeoutMs: 600, mismatchGraceMs: 100, sessionTtlMs: 2000 },
     log: (message: string): void => void logs.push(message),
     onResult: (value: PunchResult): void => resolve(value),
     ...overrides,
@@ -98,20 +98,15 @@ test("왕복이 되고 포트가 같으면 성공", async (t: TestContext): Prom
   sendCheck(client, parseOffer(answer));
   const value: PunchResult = await result;
   assert.equal(value.ok, true, value.reason);
-  assert.match(value.reason, /포트 일치 \(먼저 보낸 패킷: 도착\)/);
+  assert.match(value.reason, /포트 일치/);
 });
 
-test("먼저 보낸 패킷에 응답이 없어도, 이후 왕복이 되면 성공", async (t: TestContext): Promise<void> => {
-  const { server, result }: Started = await startServer(t);
+test("client의 요청이 오기 전에는 client에게 패킷을 보내지 않는다", async (t: TestContext): Promise<void> => {
+  const { server }: Started = await startServer(t);
   const client: FakeClient = await fakeClient(t);
-  client.answering = false;
-  const answer: string | null = await server.handleOffer({ clientId: "a", sid: "1", sdp: offerFor(client.port) });
-  assert.ok(answer);
-  client.answering = true;
-  sendCheck(client, parseOffer(answer));
-  const value: PunchResult = await result;
-  assert.equal(value.ok, true, value.reason);
-  assert.match(value.reason, /먼저 보낸 패킷: 응답 없음/);
+  assert.ok(await server.handleOffer({ clientId: "a", sid: "1", sdp: offerFor(client.port) }));
+  await new Promise<void>((resolve: () => void): void => void setTimeout(resolve, 100));
+  assert.equal(client.received, 0);
 });
 
 test("offer에 적힌 포트와 다른 포트에서 오면 실패", async (t: TestContext): Promise<void> => {
