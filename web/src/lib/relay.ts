@@ -12,7 +12,8 @@ export interface RelayMessage {
   sid: string;
   /** 이 연결이 tcp용인지 udp용인지 */
   connection: ConnectionType;
-  type: "offer" | "answer";
+  /** ready는 거는 쪽이 answer를 등록했다는 신호다. SDP 없이 sdp는 빈 문자열 */
+  type: "offer" | "answer" | "ready";
   sdp: string;
   /** offer에만 붙는다. true면 같은 네트워크 방식(내부 주소 포함)으로 연결한다. 받는 쪽도 같은 방식을 골라야 한다. */
   local?: boolean;
@@ -28,14 +29,19 @@ export interface Route {
 }
 
 export interface Relay {
-  /** 상대에게 offer 또는 answer를 보낸다. from, to, sid, connection은 route로 채운다. */
+  /** 상대에게 offer, answer 또는 ready를 보낸다. from, to, sid, connection은 route로 채운다. */
   send(route: Route, message: Pick<RelayMessage, "type" | "sdp" | "local">): Promise<void>;
   /**
    * 내가 보낸 offer에 대한 answer를 기다린다 (거는 쪽). answer가 보낸 직후에 도착해도 놓치지 않도록 offer를 보내기 전에 부른다.
    * cancel되면 예외로 끝난다.
    */
   waitAnswer(route: Route): Promise<RelayMessage>;
-  /** waitAnswer로 기다리던 것이 있으면 끝낸다 */
+  /**
+   * 거는 쪽이 answer를 등록했다는 신호를 기다린다 (받는 쪽). 신호가 곧바로 올 수 있으므로 answer를 보내기 전에 부른다.
+   * cancel되면 예외로 끝난다.
+   */
+  waitReady(route: Route): Promise<void>;
+  /** waitAnswer, waitReady로 기다리던 것이 있으면 끝낸다 */
   cancel(route: Route): void;
 }
 
@@ -49,9 +55,10 @@ export function toRelayMessage(p: unknown): RelayMessage | null {
   const from = id(o.from);
   const to = id(o.to);
   const sid = id(o.sid);
-  const sdp = typeof o.sdp === "string" && o.sdp.length > 0 && o.sdp.length <= MAX_SDP_LENGTH ? o.sdp : null;
+  const sdp = typeof o.sdp === "string" && o.sdp.length <= MAX_SDP_LENGTH ? o.sdp : null;
   const connection = CONNECTION_TYPES.find((t) => t === o.connection);
-  if (!from || !to || !sid || !sdp || !connection) return null;
-  if (o.type !== "offer" && o.type !== "answer") return null;
+  if (!from || !to || !sid || sdp === null || !connection) return null;
+  if (o.type !== "offer" && o.type !== "answer" && o.type !== "ready") return null;
+  if (o.type !== "ready" && sdp === "") return null;
   return { from, to, sid, connection, type: o.type, sdp, local: o.local === true };
 }

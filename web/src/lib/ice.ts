@@ -55,6 +55,27 @@ export function filterCandidates(sdp: string, keep: (candidateLine: string) => b
   return { sdp: lines.join("\r\n"), removed, kept };
 }
 
+export interface HeldOffer {
+  /** 후보 줄을 뺀 SDP */
+  sdp: string;
+  /** 빼서 보관한 후보. 나중에 addIceCandidate로 넣는다 */
+  held: RTCIceCandidateInit[];
+}
+
+/** 상대 SDP에서 후보를 빼서 보관한다. 후보가 없으면 브라우저는 상대에게 보내기 시작할 수 없다. */
+export function holdCandidates(sdp: string): HeldOffer {
+  const held: RTCIceCandidateInit[] = [];
+  let mLineIndex: number = -1;
+  const lines: string[] = sdp.split("\r\n").filter((line: string): boolean => {
+    if (line.startsWith("m=")) mLineIndex++;
+    if (line === "a=end-of-candidates") return false;
+    if (!line.startsWith("a=candidate:")) return true;
+    held.push({ candidate: line.slice("a=".length), sdpMLineIndex: mLineIndex });
+    return false;
+  });
+  return { sdp: lines.join("\r\n"), held };
+}
+
 export const isHostCandidate = (line: string): boolean => / typ host( |$)/.test(line);
 
 /** SDP 안의 후보 줄을 종류별로 세어 "host 1, srflx 2" 형태로 알려 준다. srflx(공인 주소)는 주소까지 적는다. */

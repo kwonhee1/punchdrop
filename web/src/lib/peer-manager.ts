@@ -506,7 +506,7 @@ export class PeerManager {
     this.relay?.cancel(attempt.route);
   }
 
-  /** 상대가 보낸 offer/answer를 알맞은 중계에 넘긴다 */
+  /** 상대가 보낸 offer/answer/ready를 알맞은 중계에 넘긴다 */
   private async handleSignal(message: RelayMessage): Promise<void> {
     const key = relayKey(message.from, message.connection);
     const current = this.attempts.get(key);
@@ -516,6 +516,10 @@ export class PeerManager {
         current.answered = true;
         this.relay?.deliver(message);
       }
+      return;
+    }
+    if (message.type === "ready") {
+      if (current && !current.isCaller && current.route.sid === message.sid) this.relay?.deliver(message);
       return;
     }
     // 양쪽이 동시에 누른 경우: id가 작은 쪽의 offer만 살린다

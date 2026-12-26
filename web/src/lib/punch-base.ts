@@ -2,10 +2,13 @@
 // 두 클래스는 상대에게 보내는 ICE 후보를 거르는 규칙(local)만 다르다.
 
 import type { Handshake, WebRtcConnection } from "./connection";
-import { STUN_SERVERS, describePairs, describeSdpCandidates, describeTransport, filterCandidates, isHostCandidate, waitGathering } from "./ice";
+import { STUN_SERVERS, describePairs, describeSdpCandidates, describeTransport, filterCandidates, holdCandidates, isHostCandidate, waitGathering, type HeldOffer } from "./ice";
 
 /** 이 시간 안에 연결이 완료되지 않으면 실패로 끝낸다 */
 export const TIMEOUT_MS = 20_000;
+
+/** 받는 쪽이 거는 쪽의 준비 신호를 기다리는 한도. 지나면 보관한 후보를 그냥 넣는다 (이전 버전의 상대, 신호 유실) */
+const READY_WAIT_MS: number = 5000;
 
 /** 후보 확인(checking)을 시작한 뒤 이 시각마다 후보 쌍의 상태를 남긴다. 실패한 뒤에는 브라우저가 후보 쌍 기록을 지워서 볼 수 없다. */
 const SNAPSHOT_AT_MS: readonly number[] = [3000, 8000, 13000];
@@ -76,13 +79,37 @@ export abstract class PunchBase implements WebRtcConnection {
       if (answer.type !== "answer") throw new Error("answer가 아닌 메시지를 받음");
       this.note(`answer 받음 (상대 후보: ${describeSdpCandidates(answer.sdp)}) → 펀칭 시작`);
       await this.pc.setRemoteDescription({ type: "answer", sdp: answer.sdp });
+      // answer를 등록한 뒤에 알린다. 받는 쪽은 이 신호를 받고 나서 보내기 시작한다
+      await relay.send(route, { type: "ready", sdp: "" });
+      this.note("준비 신호 보냄");
     } else {
       const offerSdp = handshake.offer;
       if (offerSdp === undefined) throw new Error("받은 offer가 없음");
       this.note(`offer 받음 (상대 후보: ${describeSdpCandidates(offerSdp)})`);
-      const answerSdp = await this.makeAnswer(offerSdp, afterRemote);
-      this.note(`answer 보냄 (보내는 후보: ${describeSdpCandidates(answerSdp)}) → 펀칭 시작`);
+      // 상대 후보를 바로 넣으면 브라우저가 곧바로 보내기 시작한다. 거는 쪽이 answer를 등록할 때까지 queue에 둔다
+      const { sdp: withoutCandidates, held }: HeldOffer = holdCandidates(offerSdp);
+      // 준비 신호를 기다리는 자리를 answer를 보내기 전에 만들어 둔다 (보낸 직후 도착해도 놓치지 않게)
+      const ready: Promise<void> = relay.waitReady(route);
+      ready.catch((): undefined => undefined);
+      const answerSdp = await this.makeAnswer(withoutCandidates, afterRemote);
+      this.note(`answer 보냄 (보내는 후보: ${describeSdpCandidates(answerSdp)}), 상대 후보 ${held.length}개는 보관`);
       await relay.send(route, { type: "answer", sdp: answerSdp });
+      await this.releaseHeld(ready, held);
+    }
+  }
+
+  /** 거는 쪽의 준비 신호를 기다린 뒤 보관한 후보를 넣는다. 신호가 없으면 READY_WAIT_MS 뒤에 넣는다. */
+  private async releaseHeld(ready: Promise<void>, held: RTCIceCandidateInit[]): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late: Promise<string> = new Promise<string>((resolve: (reason: string) => void): void => {
+      timer = setTimeout((): void => resolve(`준비 신호가 ${READY_WAIT_MS / 1000}초 동안 없음`), READY_WAIT_MS);
+    });
+    try {
+      const reason: string = await Promise.race([ready.then((): string => "준비 신호 받음"), late]);
+      this.note(`${reason} → 보관한 후보 ${held.length}개를 넣고 펀칭 시작`);
+      for (const candidate of held) await this.pc.addIceCandidate(candidate);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
