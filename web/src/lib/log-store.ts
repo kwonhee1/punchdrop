@@ -27,6 +27,8 @@ export class LogStore {
   constructor(
     private readonly db: SupabaseClient,
     private readonly clientId: string,
+    /** 이 기기의 이름. 저장하는 줄 앞에 붙인다. */
+    private readonly label: string,
   ) {
     this.timer = setInterval((): void => void this.flush(), FLUSH_MS);
   }
@@ -34,7 +36,7 @@ export class LogStore {
   /** @param sid 연결 한 건에 속한 줄이면 그 연결의 id */
   add(message: string, sid: string | null): void {
     // 상대가 보낸 이름이 섞이므로 제어 문자를 지운다 (DB는 NUL 문자를 받지 않는다)
-    const clean: string = message.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, MAX_MESSAGE_LENGTH);
+    const clean: string = `(${this.label}) ${message}`.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, MAX_MESSAGE_LENGTH);
     this.queue.push({ at: new Date().toISOString(), source: "front", client_id: this.clientId, sid, message: clean });
     if (this.queue.length > MAX_QUEUE) this.queue.shift();
   }

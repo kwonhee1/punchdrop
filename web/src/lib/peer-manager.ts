@@ -208,7 +208,7 @@ export class PeerManager {
     this.db = db;
     this.channel = channel;
     this.relay = new SupabaseRelay(channel, this.me.id);
-    this.logStore = new LogStore(db, this.me.id);
+    this.logStore = new LogStore(db, this.me.id, `${this.me.name} · ${this.me.device}`);
 
     channel.on("presence", { event: "sync" }, () => {
       if (!alive()) return;
