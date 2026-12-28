@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import { loadConfig, type Config } from "./config.ts";
 import { LogStore, type LogRow } from "./log-store.ts";
 import { PunchServer, type LogContext, type OfferRequest, type PunchResult } from "./punch-server.ts";
-import { LOBBY_TOPIC, Signaling } from "./signaling.ts";
+import { LOBBY_TOPIC, Signaling, type Lobby } from "./signaling.ts";
 
 const config: Config = loadConfig(process.env);
 const db: SupabaseClient = createClient(config.supabaseUrl, config.supabaseKey, {
@@ -18,7 +18,10 @@ const logStore: LogStore = new LogStore(async (rows: LogRow[]): Promise<string |
 const log = (message: string, context: LogContext | null): void => logStore.add(message, context);
 
 const me: string = randomBytes(8).toString("hex");
-const channel: RealtimeChannel = db.channel(LOBBY_TOPIC, { config: { presence: { key: me }, broadcast: { self: false } } });
+const lobby: Lobby = {
+  createChannel: (): RealtimeChannel => db.channel(LOBBY_TOPIC, { config: { presence: { key: me }, broadcast: { self: false } } }),
+  disconnect: (): Promise<unknown> => db.realtime.disconnect(),
+};
 
 const punchServer: PunchServer = new PunchServer({
   publicIp: config.publicIp,
@@ -28,7 +31,7 @@ const punchServer: PunchServer = new PunchServer({
   log,
   onResult: (result: PunchResult): void => void signaling.sendResult(result),
 });
-const signaling: Signaling = new Signaling(channel, {
+const signaling: Signaling = new Signaling(lobby, {
   me,
   name: config.serverName,
   publicIp: config.publicIp,
@@ -45,6 +48,7 @@ async function stop(): Promise<void> {
   if (stopping) return;
   stopping = true;
   log("서버 종료", null);
+  signaling.stop();
   await punchServer.stop();
   await db.removeAllChannels();
   await logStore.stop();
