@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PunchDrop · 연결됨</title>
+  <!-- 7단계 화면 시안. 연결된 상태만 그린 것이고 동작은 없다. -->
+  <style>
+    :root {
+      --bg: #f3f1ed; --surface: #ffffff; --sunken: #f8f7f4; --ink: #19171c; --muted: #6f6b76; --line: #e4e0d9;
+      --punch: #dd4124; --punch-ink: #ffffff; --punch-soft: #fdede9;
+      --ok: #14794a; --ok-soft: #e2f3e9;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #101012; --surface: #1a1a1e; --sunken: #141417; --ink: #eeedf0; --muted: #9e9ba6; --line: #2d2c34;
+        --punch: #ff6b4e; --punch-ink: #220a05; --punch-soft: #35201b;
+        --ok: #55d390; --ok-soft: #163124;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; background: var(--bg); color: var(--ink); font-variant-numeric: tabular-nums;
+      font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
+    }
+    .wrap { max-width: 1040px; margin: 0 auto; padding: 20px 16px 40px; display: flex; flex-direction: column; gap: 14px; }
+    h1, h2, h3, p, ul { margin: 0; padding: 0; }
+    ul { list-style: none; }
+    svg { flex: none; }
+
+    header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .brand { display: flex; align-items: center; gap: 9px; }
+    .brand h1 { font-size: 20px; letter-spacing: -.02em; }
+    .brand h1 span { color: var(--punch); }
+
+    button {
+      font: inherit; font-weight: 600; cursor: pointer; white-space: nowrap;
+      border: 1px solid transparent; border-radius: 10px; padding: 9px 16px;
+    }
+    .primary { background: var(--punch); color: var(--punch-ink); }
+    .quiet { background: transparent; color: var(--ink); border-color: var(--line); }
+    .small { font-size: 13px; padding: 5px 12px; border-radius: 8px; }
+    button:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 2px solid var(--punch); outline-offset: 2px; }
+
+    .card { background: var(--surface); border: 1px solid var(--line); border-radius: 18px; }
+
+    /* 연결 상태: 두 기기를 선으로 잇는다 */
+    .link { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 14px; padding: 16px 20px; }
+    .device { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .device b { display: block; line-height: 1.3; }
+    .device small { display: block; color: var(--muted); font-size: 12px; }
+    .wire { display: flex; align-items: center; justify-content: center; position: relative; min-width: 90px; }
+    .wire::before { content: ""; position: absolute; inset: 50% 0 auto; border-top: 2px dashed var(--ok); opacity: .5; }
+    .pill {
+      position: relative; display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 999px;
+      background: var(--ok-soft); color: var(--ok); font-size: 13px; font-weight: 700; white-space: nowrap;
+    }
+    .pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+
+    .columns { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
+    .panel { padding: 18px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+    .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 32px; }
+    .panel h2 { font-size: 17px; }
+    .panel h3 { font-size: 12px; color: var(--muted); font-weight: 700; margin-top: 6px; }
+
+    .drop {
+      display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; padding: 30px 16px;
+      border: 2px dashed var(--line); border-radius: 14px; background: var(--sunken);
+    }
+    .drop:hover { border-color: var(--punch); background: var(--punch-soft); }
+    .drop svg { color: var(--punch); }
+    .drop b { font-size: 16px; }
+    .drop span { font-size: 13px; color: var(--muted); }
+    .drop button { margin-top: 8px; }
+
+    .text-send { display: flex; gap: 8px; align-items: stretch; }
+    textarea {
+      flex: 1; min-width: 0; resize: vertical; font: inherit; font-size: 16px; color: var(--ink);
+      background: var(--sunken); border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px;
+    }
+
+    .items li { display: flex; align-items: center; gap: 12px; padding: 11px 0; border-top: 1px solid var(--line); }
+    .items li:first-child { border-top: 0; }
+    .tag {
+      flex: none; width: 42px; height: 42px; display: grid; place-items: center; border-radius: 10px;
+      background: var(--sunken); border: 1px solid var(--line); font-size: 10px; font-weight: 800; color: var(--muted);
+    }
+    .body { flex: 1; min-width: 0; }
+    .name { font-weight: 600; overflow-wrap: anywhere; }
+    .meta { font-size: 12px; color: var(--muted); }
+    .meta.done { color: var(--ok); }
+    .meta.stop { color: var(--punch); }
+    .bar { height: 5px; margin-top: 6px; border-radius: 99px; background: var(--line); overflow: hidden; }
+    .bar i { display: block; height: 100%; background: var(--punch); }
+    .snippet { overflow-wrap: anywhere; white-space: pre-wrap; }
+
+    details { padding: 12px 20px; }
+    summary { cursor: pointer; color: var(--muted); font-size: 14px; }
+    .tools { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+    pre {
+      margin: 10px 0 4px; padding: 10px 12px; border-radius: 10px; background: var(--sunken); color: var(--muted);
+      font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere;
+    }
+
+    @media (max-width: 760px) {
+      .columns { grid-template-columns: 1fr; }
+      .link { padding: 14px; gap: 8px; }
+      .link .device { flex-direction: column; gap: 4px; text-align: center; }
+      .wire { min-width: 70px; }
+      .drop { padding: 22px 12px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
+          <circle cx="14" cy="14" r="11.5" fill="none" stroke="var(--punch)" stroke-width="3"/>
+          <path d="M14 7.5c2.6 3.3 4.2 5.6 4.2 7.7a4.2 4.2 0 0 1-8.4 0c0-2.1 1.6-4.4 4.2-7.7z" fill="var(--punch)"/>
+        </svg>
+        <h1>Punch<span>Drop</span></h1>
+      </div>
+      <button type="button" class="quiet">연결 끊기</button>
+    </header>
+
+    <section class="card link" aria-label="연결 상태">
+      <div class="device">
+        <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+          <rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20" stroke-linecap="round"/>
+        </svg>
+        <div><b>파란 고래</b><small>이 기기 · Windows</small></div>
+      </div>
+      <div class="wire"><span class="pill">연결됨</span></div>
+      <div class="device">
+        <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+          <rect x="7" y="2.5" width="10" height="19" rx="2.2"/><path d="M11 18.5h2" stroke-linecap="round"/>
+        </svg>
+        <div><b>주황 펭귄</b><small>iPhone · Safari</small></div>
+      </div>
+    </section>
+
+    <main class="columns">
+      <section class="card panel">
+        <div class="panel-head"><h2>보내기</h2></div>
+
+        <div class="drop">
+          <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 15V4M7.5 8.5 12 4l4.5 4.5M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/>
+          </svg>
+          <b>파일을 끌어다 놓기</b>
+          <span>여러 개를 한 번에 놓을 수 있습니다</span>
+          <button type="button" class="primary">파일 고르기</button>
+        </div>
+
+        <div class="text-send">
+          <textarea rows="2" placeholder="보낼 글이나 링크" aria-label="보낼 글"></textarea>
+          <button type="button" class="primary">글 보내기</button>
+        </div>
+
+        <h3>보낸 것</h3>
+        <ul class="items">
+          <li>
+            <span class="tag">MOV</span>
+            <div class="body">
+              <div class="name">여행영상.mov</div>
+              <div class="meta">보내는 중 · 114 / 184 MB · 62%</div>
+              <div class="bar"><i style="width: 62%"></i></div>
+            </div>
+            <button type="button" class="quiet small">취소</button>
+          </li>
+          <li>
+            <span class="tag">HEIC</span>
+            <div class="body"><div class="name">사진_02.heic</div><div class="meta">차례를 기다리는 중 · 3.1 MB</div></div>
+            <button type="button" class="quiet small">취소</button>
+          </li>
+          <li>
+            <span class="tag">PDF</span>
+            <div class="body"><div class="name">보고서.pdf</div><div class="meta done">✓ 보냄 · 2.4 MB</div></div>
+          </li>
+          <li>
+            <span class="tag">글</span>
+            <div class="body"><div class="name">회의실 Wi-Fi 비밀번호는 27182818</div><div class="meta done">✓ 보냄</div></div>
+          </li>
+        </ul>
+      </section>
+
+      <section class="card panel">
+        <div class="panel-head">
+          <h2>받은 것</h2>
+          <button type="button" class="quiet small">모두 저장</button>
+        </div>
+
+        <ul class="items">
+          <li>
+            <span class="tag">ZIP</span>
+            <div class="body">
+              <div class="name">자료모음.zip</div>
+              <div class="meta">받는 중 · 19 / 47 MB · 41%</div>
+              <div class="bar"><i style="width: 41%"></i></div>
+            </div>
+            <button type="button" class="quiet small">취소</button>
+          </li>
+          <li>
+            <span class="tag">글</span>
+            <div class="body">
+              <div class="snippet">https://docs.example.com/share/8f3k2a91</div>
+              <div class="meta">글</div>
+            </div>
+            <button type="button" class="quiet small">복사</button>
+          </li>
+          <li>
+            <span class="tag">JPG</span>
+            <div class="body"><div class="name">IMG_2048.jpg</div><div class="meta">1.1 MB</div></div>
+            <button type="button" class="quiet small">저장</button>
+          </li>
+          <li>
+            <span class="tag">DOCX</span>
+            <div class="body"><div class="name">계약서_검토본.docx</div><div class="meta">340 KB</div></div>
+            <button type="button" class="quiet small">저장</button>
+          </li>
+          <li>
+            <span class="tag">PNG</span>
+            <div class="body"><div class="name">스크린샷.png</div><div class="meta stop">보낸 쪽에서 취소함</div></div>
+          </li>
+        </ul>
+
+        <p class="meta">연결을 끊으면 이 목록은 지워집니다. 필요한 파일은 먼저 저장하세요.</p>
+      </section>
+    </main>
+
+    <details class="card">
+      <summary>문제 해결</summary>
+      <div class="tools">
+        <button type="button" class="quiet small">네트워크 검증</button>
+        <button type="button" class="quiet small">펀칭 시험</button>
+      </div>
+      <pre>[14:02:11] tcp 연결됨
+[14:02:11] pong 수신 (왕복 12.4ms)</pre>
+    </details>
+  </div>
+</body>
+</html>
