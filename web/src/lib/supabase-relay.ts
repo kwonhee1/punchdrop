@@ -1,4 +1,4 @@
-// Supabase Realtime 채널로 SDP를 주고받는 Relay. PeerManager가 로비를 열 때 하나만 만든다.
+// Supabase Realtime 채널로 SDP를 주고받는 Relay. 채널마다 하나씩 만든다 (Pairing: pair:<code>, PunchTester: lobby).
 // 받은 메시지를 쌓아 두지 않는다. offer는 PeerManager가 연결을 만들 때 바로 넘기고,
 // answer와 ready는 기다리고 있던 연결(waitAnswer, waitReady)에게만 전달한다.
 
@@ -65,7 +65,7 @@ export class SupabaseRelay implements Relay {
     waiter?.reject(new Error("중계가 취소됨"));
   }
 
-  /** 로비에서 받은 answer나 ready를 기다리던 연결에 넘긴다 (PeerManager가 부른다). 기다리는 연결이 없으면 false. */
+  /** 채널에서 받은 answer나 ready를 기다리던 연결에 넘긴다. 기다리는 연결이 없으면 false. */
   deliver(message: RelayMessage): boolean {
     if (this.closed) return false;
     const key: string = keyOf({ peer: message.from, connection: message.connection, sid: message.sid });

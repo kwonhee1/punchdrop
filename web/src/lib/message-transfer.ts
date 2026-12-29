@@ -8,6 +8,29 @@ import { CHUNK_SIZE, Message, type ChunkInfo } from "./message";
 const MAX_ASSEMBLIES = 8;
 /** 조각이 이 시간 동안 오지 않으면 합치던 메시지를 버린다 */
 const ASSEMBLY_IDLE_MS = 30_000;
+/** 보내던 쪽이 "이 메시지는 더 안 보낸다"고 알리는 notice의 앞부분. 뒤에 메시지 id가 온다 */
+const CANCEL_PREFIX: string = "cancel:";
+/** 받는 쪽이 "이 메시지는 그만 보내라"고 알리는 notice의 앞부분 */
+const STOP_PREFIX: string = "stop:";
+
+/** 조각으로 오는 파일의 진행 상황 */
+export interface Incoming {
+  id: string;
+  name: string;
+  /** 받은 바이트 */
+  done: number;
+  /** 전체 바이트. 조각 수로 어림한 값이라 마지막 조각 크기만큼 클 수 있다 */
+  size: number;
+  /** stopped: 보낸 쪽이 취소 / failed: 조각이 더 오지 않음 */
+  state: "receiving" | "stopped" | "failed";
+}
+
+/** 보내기가 취소로 끝났을 때의 예외. by는 누가 취소했는지 */
+export class CancelledError extends Error {
+  constructor(readonly by: "me" | "peer") {
+    super(by === "me" ? "취소함" : "상대가 취소함");
+  }
+}
 
 interface Assembly {
   type: "text" | "file";
@@ -22,17 +45,23 @@ interface Assembly {
 }
 
 export class MessageTransfer {
-  private handler: ((message: Message) => void) | null = null;
-  private readonly sending = new Set<Message>();
-  private readonly cancelled = new Set<Message>();
+  private handler: ((message: Message, id: string | null) => void) | null = null;
+  private listener: ((incoming: Incoming) => void) | null = null;
+  /** 보내는 중인 메시지 id → 취소한 쪽 (취소하지 않았으면 null) */
+  private readonly sending: Map<string, "me" | "peer" | null> = new Map<string, "me" | "peer" | null>();
   private readonly assemblies = new Map<string, Assembly>();
+  /** 내가 거둔 메시지 id. 이미 오고 있던 조각은 버린다 */
+  private readonly refused: Set<string> = new Set<string>();
 
   constructor(private readonly connection: DataPunchConnection) {
     connection.handle((message: Message): void => this.receive(message));
   }
 
-  /** 메시지를 보낸다. 크면 조각으로 나누어 보내고, 조각을 보낼 때마다 onProgress(보낸 바이트, 전체 바이트)를 부른다. */
-  async send(message: Message, onProgress?: (sent: number, total: number) => void): Promise<void> {
+  /**
+   * 메시지를 보낸다. 크면 조각으로 나누어 보내고, 조각을 보낼 때마다 onProgress(보낸 바이트, 전체 바이트)를 부른다.
+   * id는 이 메시지를 취소할 때 쓴다. 취소되면 CancelledError로 끝난다.
+   */
+  async send(message: Message, onProgress?: (sent: number, total: number) => void, id: string = newId()): Promise<void> {
     const bytes: Uint8Array | null = toBytes(message);
     if (bytes === null || bytes.byteLength <= CHUNK_SIZE) {
       await this.connection.send(message);
@@ -40,29 +69,44 @@ export class MessageTransfer {
       return;
     }
     const total: number = Math.ceil(bytes.byteLength / CHUNK_SIZE);
-    const id: string = newId();
-    this.sending.add(message);
+    this.sending.set(id, null);
     try {
       for (let index = 0; index < total; index++) {
-        if (this.cancelled.has(message)) throw new Error("취소됨");
+        const by: "me" | "peer" | null = this.sending.get(id) ?? null;
+        if (by !== null) {
+          if (by === "me") await this.connection.send(Message.notice(`${CANCEL_PREFIX}${id}`));
+          throw new CancelledError(by);
+        }
         const part: ArrayBuffer = bytes.slice(index * CHUNK_SIZE, (index + 1) * CHUNK_SIZE).buffer;
         await this.connection.send(Message.piece(message, part, { id, index, total }));
         onProgress?.(Math.min((index + 1) * CHUNK_SIZE, bytes.byteLength), bytes.byteLength);
       }
     } finally {
-      this.sending.delete(message);
-      this.cancelled.delete(message);
+      this.sending.delete(id);
     }
   }
 
-  /** 보내는 중인 메시지를 멈춘다. 남은 조각은 보내지 않고, send는 예외로 끝난다. */
-  cancel(message: Message): void {
-    if (this.sending.has(message)) this.cancelled.add(message);
+  /** 보내는 중인 메시지를 멈춘다. 남은 조각은 보내지 않고, send는 CancelledError로 끝난다. */
+  cancel(id: string): void {
+    if (this.sending.has(id)) this.sending.set(id, "me");
   }
 
-  /** 완성된 메시지를 받을 함수를 등록한다 */
-  handle(handler: (message: Message) => void): void {
+  /** 받는 중인 메시지를 거둔다. 상대에게 그만 보내라고 알린다. */
+  refuse(id: string): void {
+    if (!this.assemblies.has(id)) return;
+    this.drop(id);
+    this.refused.add(id);
+    this.connection.send(Message.notice(`${STOP_PREFIX}${id}`)).catch((): void => undefined);
+  }
+
+  /** 완성된 메시지를 받을 함수를 등록한다. id는 조각으로 온 메시지만 있다 */
+  handle(handler: (message: Message, id: string | null) => void): void {
     this.handler = handler;
+  }
+
+  /** 조각으로 오는 파일의 진행 상황을 받을 함수를 등록한다 */
+  onIncoming(listener: (incoming: Incoming) => void): void {
+    this.listener = listener;
   }
 
   /** 합치던 메시지를 모두 버린다 (연결을 닫을 때) */
@@ -70,15 +114,41 @@ export class MessageTransfer {
     for (const a of this.assemblies.values()) clearTimeout(a.timer);
     this.assemblies.clear();
     this.handler = null;
+    this.listener = null;
   }
 
   private receive(message: Message): void {
+    if (message.type === "notice" && typeof message.data === "string") {
+      if (message.data.startsWith(CANCEL_PREFIX)) {
+        this.abandon(message.data.slice(CANCEL_PREFIX.length), "stopped");
+        return;
+      }
+      if (message.data.startsWith(STOP_PREFIX)) {
+        const id: string = message.data.slice(STOP_PREFIX.length);
+        if (this.sending.has(id)) this.sending.set(id, "peer");
+        return;
+      }
+    }
     if (!message.chunk) {
-      this.handler?.(message);
+      this.handler?.(message, null);
       return;
     }
+    if (this.refused.has(message.chunk.id)) return;
     const done: Message | null = this.add(message, message.chunk);
-    if (done) this.handler?.(done);
+    if (done) this.handler?.(done, message.chunk.id);
+  }
+
+  /** 합치던 메시지를 버리고 알린다 */
+  private abandon(id: string, state: "stopped" | "failed"): void {
+    const a: Assembly | undefined = this.assemblies.get(id);
+    if (!a) return;
+    this.drop(id);
+    this.report(id, a, state);
+  }
+
+  private report(id: string, a: Assembly, state: Incoming["state"]): void {
+    if (a.type !== "file") return;
+    this.listener?.({ id, name: a.name ?? "이름 없음", done: a.bytes, size: Math.max(a.total * CHUNK_SIZE, a.bytes), state });
   }
 
   /** 조각 하나를 더한다. 마지막 조각이면 합친 메시지를 돌려준다. */
@@ -95,7 +165,7 @@ export class MessageTransfer {
         parts: new Map<number, ArrayBuffer>(),
         received: 0,
         bytes: 0,
-        timer: setTimeout(() => this.assemblies.delete(chunk.id), ASSEMBLY_IDLE_MS),
+        timer: setTimeout((): void => this.abandon(chunk.id, "failed"), ASSEMBLY_IDLE_MS),
       };
       this.assemblies.set(chunk.id, a);
     }
@@ -105,8 +175,11 @@ export class MessageTransfer {
     a.received++;
     a.bytes += piece.data.byteLength;
     clearTimeout(a.timer);
-    a.timer = setTimeout(() => this.assemblies.delete(chunk.id), ASSEMBLY_IDLE_MS);
-    if (a.received < a.total) return null;
+    a.timer = setTimeout((): void => this.abandon(chunk.id, "failed"), ASSEMBLY_IDLE_MS);
+    if (a.received < a.total) {
+      this.report(chunk.id, a, "receiving");
+      return null;
+    }
     this.drop(chunk.id);
     return join(a);
   }
