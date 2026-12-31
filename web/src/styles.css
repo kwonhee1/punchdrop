@@ -121,8 +121,10 @@ pre { max-height: 320px; overflow: auto; }
 .screen video { width: 100%; max-height: 70vh; background: #000; border-radius: 8px; }
 
 /* 코드 만들기·입력·기다리기 */
-.panel.center { align-items: center; text-align: center; }
+.panel.center { align-items: center; text-align: center; word-break: keep-all; }
 .code { font-size: 44px; font-weight: 800; letter-spacing: .06em; }
+/* 어두운 화면에서도 카메라가 읽도록 QR은 항상 흰 바탕에 검은 점으로 둔다 */
+.qr { border-radius: 12px; }
 .code-form { display: flex; gap: 8px; }
 .code-form input {
   flex: 1; min-width: 0; font: inherit; font-size: 20px; letter-spacing: .2em; color: var(--ink);

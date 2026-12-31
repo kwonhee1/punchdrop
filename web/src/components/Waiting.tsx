@@ -1,3 +1,4 @@
+import { QRCodeSVG } from "qrcode.react";
 import { useState, type JSX } from "react";
 import type { PeerManager, Snapshot } from "../lib/peer-manager";
 
@@ -8,10 +9,13 @@ export function Waiting({ manager, snapshot }: { manager: PeerManager; snapshot:
   const { code, isHost, pairing, partner, link } = snapshot;
   const [copied, setCopied] = useState<string | null>(null);
   const failed: boolean = link?.state === "failed";
+  /** 코드를 만들고 아직 상대가 없는 동안에만 QR과 연결 주소를 보여 준다 */
+  const inviting: boolean = isHost && pairing === "waiting";
+  const joinUrl: string = `${window.location.origin}${window.location.pathname}?code=${code ?? ""}`;
 
   const copyLink = async (): Promise<void> => {
     try {
-      await navigator.clipboard.writeText(`${window.location.origin}${window.location.pathname}?code=${code ?? ""}`);
+      await navigator.clipboard.writeText(joinUrl);
       setCopied("복사됨");
     } catch {
       setCopied("복사 실패");
@@ -26,13 +30,14 @@ export function Waiting({ manager, snapshot }: { manager: PeerManager; snapshot:
         : pairing === "paired"
           ? "연결 중…"
           : isHost
-            ? "다른 기기에서 이 코드를 입력하세요."
+            ? "휴대폰 카메라로 QR을 찍거나, 다른 기기에서 이 코드를 입력하세요."
             : "상대를 찾는 중… 오래 걸리면 코드를 확인해 주세요.";
 
   return (
     <section className="card panel center">
       <h2>{isHost ? "내 코드" : "입력한 코드"}</h2>
       <div className="code">{code && `${code.slice(0, 3)} ${code.slice(3)}`}</div>
+      {inviting && <QRCodeSVG className="qr" value={joinUrl} size={196} level="M" marginSize={4} title="연결 주소 QR 코드" />}
       <p className={failed || pairing === "full" ? "meta stop" : "meta"} role="status">
         {status}
       </p>
@@ -48,7 +53,7 @@ export function Waiting({ manager, snapshot }: { manager: PeerManager; snapshot:
             다시 시도
           </button>
         )}
-        {isHost && pairing === "waiting" && (
+        {inviting && (
           <button type="button" className="quiet" onClick={(): void => void copyLink()}>
             {copied ?? "연결 주소 복사"}
           </button>
