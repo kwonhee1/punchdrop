@@ -1,10 +1,12 @@
 import { useState, type ChangeEvent, type FormEvent, type JSX } from "react";
 import type { PeerManager, Snapshot } from "../lib/peer-manager";
 import { Device } from "./Device";
+import { QrScan } from "./QrScan";
 
 /** 첫 화면: 코드를 만들거나, 다른 기기의 코드를 입력한다 */
 export function Start({ manager, snapshot }: { manager: PeerManager; snapshot: Snapshot }): JSX.Element {
   const [code, setCode] = useState<string>("");
+  const [scanning, setScanning] = useState<boolean>(false);
   const submit = (e: FormEvent<HTMLFormElement>): void => {
     e.preventDefault();
     manager.join(code);
@@ -26,7 +28,7 @@ export function Start({ manager, snapshot }: { manager: PeerManager; snapshot: S
         </section>
         <section className="card panel">
           <h2>코드 입력</h2>
-          <p className="meta">다른 기기에 보이는 숫자 6자리를 입력합니다.</p>
+          <p className="meta">다른 기기에 보이는 숫자 6자리를 입력하거나 QR을 찍습니다.</p>
           <form className="code-form" onSubmit={submit}>
             <input
               value={code}
@@ -40,6 +42,10 @@ export function Start({ manager, snapshot }: { manager: PeerManager; snapshot: S
               연결
             </button>
           </form>
+          {scanning && <QrScan manager={manager} />}
+          <button type="button" className="quiet" onClick={(): void => setScanning((on: boolean): boolean => !on)}>
+            {scanning ? "카메라 끄기" : "QR 찍기"}
+          </button>
         </section>
       </main>
     </>
