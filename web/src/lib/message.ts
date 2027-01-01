@@ -23,8 +23,8 @@ export interface ChunkInfo {
   total: number;
 }
 
-/** ping·pong: 보낸 시각(number) / text, notice: 문자열 / file: 바이너리 */
-export type MessageData = number | string | ArrayBuffer;
+/** ping·pong: 보낸 시각(number) / text, notice: 문자열 / file: 바이너리. 파일은 통째로 읽지 않도록 Blob(File)으로도 담는다 */
+export type MessageData = number | string | ArrayBuffer | Blob;
 
 /** 전송 형식의 머리말. 문자열 메시지는 data까지 담고, 바이너리 메시지는 data를 뒤에 따로 붙인다. */
 interface Header {
@@ -62,8 +62,10 @@ export class Message {
     return new Message("text", data, data.length, null, null, null);
   }
 
-  static file(data: ArrayBuffer, name: string, mime: string): Message {
-    return new Message("file", data, data.byteLength, name.slice(0, MAX_NAME_LENGTH), mime.slice(0, MAX_MIME_LENGTH), null);
+  /** Blob은 그대로 보낼 수 없고 MessageTransfer가 나누어 읽어 보낸다 */
+  static file(data: ArrayBuffer | Blob, name: string, mime: string): Message {
+    const size: number = data instanceof Blob ? data.size : data.byteLength;
+    return new Message("file", data, size, name.slice(0, MAX_NAME_LENGTH), mime.slice(0, MAX_MIME_LENGTH), null);
   }
 
   /** 앱 알림 한 건 (예: "screen:off"). 받는 쪽이 문자열을 보고 처리한다. */
@@ -78,6 +80,7 @@ export class Message {
 
   /** 전송용으로 바꾼다. 바이너리 내용이 있으면 ArrayBuffer, 아니면 JSON 문자열이다. */
   serialize(): string | ArrayBuffer {
+    if (this.data instanceof Blob) throw new Error("Blob은 읽은 뒤에 보낼 수 있음");
     const header: Header = { t: this.type, s: this.size, n: this.name, m: this.mime, c: this.chunk };
     if (!(this.data instanceof ArrayBuffer)) {
       header.d = this.data;

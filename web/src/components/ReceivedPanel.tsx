@@ -66,7 +66,7 @@ function ReceivedStatusLine({ item }: { item: ReceivedItem }): JSX.Element {
   if (item.status === "done") return <div className="meta">{item.kind === "file" ? formatBytes(item.size) : "글"}</div>;
   if (item.status === "cancelled") return <div className="meta stop">취소함</div>;
   if (item.status === "stopped") return <div className="meta stop">보낸 쪽에서 취소함</div>;
-  return <div className="meta stop">받지 못함</div>;
+  return <div className="meta stop">받지 못함{item.reason && ` · ${item.reason}`}</div>;
 }
 
 function ReceivedAction({ box, item }: { box: TransferBox; item: ReceivedItem }): JSX.Element | null {
