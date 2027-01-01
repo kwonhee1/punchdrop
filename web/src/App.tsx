@@ -1,4 +1,4 @@
-import { useEffect, type JSX } from "react";
+import { useEffect, useState, type JSX } from "react";
 import { Logo } from "./components/icons";
 import { Onboarding } from "./components/Onboarding";
 import { Session } from "./components/Session";
@@ -18,8 +18,12 @@ if (LINK_CODE !== null) window.history.replaceState(null, "", window.location.pa
 export default function App(): JSX.Element {
   const [manager, snapshot] = usePeerManager(CONFIG);
   useBlockStrayDrop();
+  /** 연결 주소(QR)로 들어왔는데 아직 join을 부르기 전. 이때도 첫 화면으로 치지 않는다 */
+  const [linkPending, setLinkPending] = useState<boolean>(LINK_CODE !== null);
   useEffect((): void => {
-    if (LINK_CODE !== null) manager.join(LINK_CODE);
+    if (LINK_CODE === null) return;
+    manager.join(LINK_CODE);
+    setLinkPending(false);
   }, [manager]);
 
   const { pairing, link, sent, received } = snapshot;
@@ -27,10 +31,6 @@ export default function App(): JSX.Element {
   const inSession: boolean =
     pairing !== "idle" && link !== null && (link.state === "connected" || link.state === "closed" || sent.length + received.length > 0);
   const action: string = !inSession ? "취소" : link?.state === "connected" ? "연결 끊기" : "처음으로";
-  /** 연결 주소로 들어와 연결하는 중 (실패, 이미 사용한 코드, 접속 실패는 아니다) */
-  const joining: boolean =
-    LINK_CODE !== null && (pairing === "waiting" || pairing === "paired") && link?.state !== "failed" && !snapshot.offline;
-
   /** 끊으면 받은 목록이 지워지므로, 받은 것이 있으면 먼저 묻는다. 연결 중이면 상대의 목록도 지워진다. */
   const leave = (): void => {
     const connected: boolean = link?.state === "connected";
@@ -66,7 +66,8 @@ export default function App(): JSX.Element {
       )}
 
       <Trouble manager={manager} snapshot={snapshot} />
-      <Onboarding joining={joining} />
+      {/* 사용 방법은 첫 화면에서만 덮는다. QR로 들어오면 바로 서비스 화면이고, 새로고침하거나 끊겨 첫 화면에 오면 보여 준다 */}
+      {pairing === "idle" && !linkPending && <Onboarding />}
     </div>
   );
 }

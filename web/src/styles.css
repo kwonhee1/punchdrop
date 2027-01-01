@@ -145,13 +145,22 @@ pre { max-height: 320px; overflow: auto; }
 .banner { padding: 12px 20px; font-weight: 600; text-align: center; }
 .item-actions { display: flex; gap: 6px; }
 
-/* 첫 접속 사용 방법 */
+/* 사용 방법: 화면 전체를 덮고 실제 화면을 옆으로 넘겨 본다.
+   display는 [open]에만 준다. 그래야 Esc로 닫은 dialog가 사라진다. */
 .onboarding {
-  width: min(420px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; padding: 22px; word-break: keep-all;
-  border: 1px solid var(--line); border-radius: 18px; background: var(--surface); color: var(--ink);
+  width: 100vw; max-width: none; height: 100dvh; max-height: none; margin: 0; padding: 0; border: 0; overflow: hidden;
+  background: var(--bg); color: var(--ink); word-break: keep-all; outline: none;
 }
-.onboarding::backdrop { background: rgb(0 0 0 / .55); }
-.onboarding h2 { font-size: 19px; }
-.onboarding ol { margin: 14px 0 18px; padding-left: 20px; display: flex; flex-direction: column; gap: 10px; }
-.onboarding .notice { margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: var(--ok-soft); color: var(--ok); font-weight: 600; }
-.onboarding button { width: 100%; }
+.onboarding[open] { display: flex; }
+.onboarding-page { width: 100%; max-width: 440px; height: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; padding: 14px 0 16px; }
+.onboarding h2 { font-size: 14px; color: var(--muted); text-align: center; }
+.slides { flex: 1; min-height: 0; display: flex; overflow: auto hidden; scroll-snap-type: x mandatory; scrollbar-width: none; }
+.slides figure { flex: 0 0 100%; min-width: 0; margin: 0; display: flex; flex-direction: column; gap: 10px; scroll-snap-align: center; scroll-snap-stop: always; }
+.slides figcaption { padding: 0 16px; font-size: 20px; font-weight: 800; letter-spacing: -.02em; text-align: center; }
+.shot { flex: 1; min-height: 0; display: flex; justify-content: center; }
+.shot img { height: 100%; width: auto; max-width: calc(100% - 32px); object-fit: contain; border: 5px solid #232226; border-radius: 26px; background: #232226; }
+.dots { display: flex; justify-content: center; gap: 7px; }
+.dots i { width: 7px; height: 7px; border-radius: 99px; background: var(--line); }
+.dots i.on { width: 22px; background: var(--punch); }
+.onboarding-actions { display: flex; gap: 8px; padding: 0 16px; }
+.onboarding-actions .primary { flex: 1; }
