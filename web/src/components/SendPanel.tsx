@@ -1,5 +1,6 @@
 import { useRef, useState, type ChangeEvent, type DragEvent, type FormEvent, type JSX } from "react";
 import { formatBytes } from "../lib/format";
+import { isTouch } from "../lib/identity";
 import { percentOf, type SentItem, type TransferBox } from "../lib/transfer-box";
 import { UploadIcon } from "./icons";
 import { Bar, Tag } from "./items";
@@ -67,6 +68,8 @@ function SentStatusLine({ item }: { item: SentItem }): JSX.Element {
 function FileDrop({ disabled, onFiles }: { disabled: boolean; onFiles: (files: File[]) => void }): JSX.Element {
   const [over, setOver] = useState<boolean>(false);
   const input = useRef<HTMLInputElement>(null);
+  /** 손가락으로 쓰는 기기는 끌어다 놓을 수 없으니 문구를 바꾼다 */
+  const touch: boolean = isTouch();
 
   const dragOver = (e: DragEvent<HTMLDivElement>): void => {
     if (disabled || !e.dataTransfer.types.includes("Files")) return;
@@ -93,8 +96,9 @@ function FileDrop({ disabled, onFiles }: { disabled: boolean; onFiles: (files: F
   return (
     <div className={over ? "drop over" : "drop"} onDragOver={dragOver} onDragLeave={dragLeave} onDrop={drop}>
       <UploadIcon />
-      <b>파일을 끌어다 놓기</b>
-      <span>여러 개를 한 번에 놓을 수 있습니다</span>
+      <b>{touch ? "파일 보내기" : "파일을 끌어다 놓기"}</b>
+      <span>{touch ? "여러 개를 한 번에 고를 수 있습니다" : "여러 개를 한 번에 놓을 수 있습니다"}</span>
+      <span>아주 큰 파일은 실패할 수 있습니다</span>
       <button type="button" className="primary" disabled={disabled} onClick={(): void => input.current?.click()}>
         파일 고르기
       </button>

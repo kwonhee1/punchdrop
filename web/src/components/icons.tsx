@@ -28,6 +28,25 @@ export function DeviceIcon({ device }: { device: string }): JSX.Element {
   );
 }
 
+/** 휴대폰과 PC 사이에서 주고받는 그림 */
+export function DevicePair(): JSX.Element {
+  return (
+    <div className="pair" role="img" aria-label="휴대폰과 PC 사이에서 주고받기">
+      <span>
+        <DeviceIcon device="iOS" />
+        휴대폰
+      </span>
+      <svg width="40" height="24" viewBox="0 0 40 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M4 8h32M31 3l5 5-5 5M36 17H4M9 12l-5 5 5 5" />
+      </svg>
+      <span>
+        <DeviceIcon device="PC" />
+        PC
+      </span>
+    </div>
+  );
+}
+
 export function UploadIcon(): JSX.Element {
   return (
     <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

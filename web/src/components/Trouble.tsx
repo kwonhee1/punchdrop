@@ -5,7 +5,7 @@ import type { ServerStatus, TestState, TestStatus } from "../lib/punch-tester";
 const LAMP_TEXT: Record<TestStatus, string> = { idle: "시험 전", running: "시험 중", ok: "성공", fail: "실패" };
 const SERVER_NOTE: Record<ServerStatus, string | null> = { checking: "서버 확인 중…", online: null, offline: "서버 없음" };
 
-/** 접어 두는 문제 해결: 네트워크 검증, 펀칭 시험, 로그 */
+/** 접어 두는 문제 해결: 네트워크 검증, 로그. 펀칭 시험은 개발 중에만 보인다 */
 export function Trouble({ manager, snapshot }: { manager: PeerManager; snapshot: Snapshot }): JSX.Element {
   const { networkCheck, punchTest, server, logs } = snapshot;
   return (
@@ -13,7 +13,9 @@ export function Trouble({ manager, snapshot }: { manager: PeerManager; snapshot:
       <summary>문제 해결</summary>
       <div className="tools">
         <Test name="네트워크 검증" state={networkCheck} onRun={(): void => manager.tester?.testNetwork()} />
-        <Test name="펀칭 시험" state={punchTest} disabled={server !== "online"} note={SERVER_NOTE[server]} onRun={(): void => manager.tester?.testPunch()} />
+        {import.meta.env.DEV && (
+          <Test name="펀칭 시험" state={punchTest} disabled={server !== "online"} note={SERVER_NOTE[server]} onRun={(): void => manager.tester?.testPunch()} />
+        )}
       </div>
       <pre>{logs.join("\n")}</pre>
     </details>

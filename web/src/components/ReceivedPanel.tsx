@@ -1,5 +1,5 @@
 import { useState, type JSX } from "react";
-import { formatBytes } from "../lib/format";
+import { formatBytes, linkOf } from "../lib/format";
 import { percentOf, type ReceivedItem, type TransferBox } from "../lib/transfer-box";
 import { Bar, Tag } from "./items";
 
@@ -44,7 +44,7 @@ export function ReceivedPanel({ box, items }: { box: TransferBox; items: readonl
               ),
             )}
           </ul>
-          <p className="meta">연결을 끊으면 이 목록은 지워집니다. 필요한 파일은 먼저 저장하세요.</p>
+          <p className="meta">연결을 끊으면 이 목록은 지워집니다. 필요한 파일은 먼저 저장하세요. 저장한 파일은 이 기기에 남습니다.</p>
         </>
       )}
     </section>
@@ -90,10 +90,18 @@ function ReceivedAction({ box, item }: { box: TransferBox; item: ReceivedItem })
     );
   }
   if (item.kind === "text") {
+    const url: string | null = linkOf(item.name);
     return (
-      <button type="button" className="quiet small" onClick={(): void => void copy()}>
-        {copied ?? "복사"}
-      </button>
+      <div className="item-actions">
+        {url && (
+          <a className="button quiet small" href={url} target="_blank" rel="noopener noreferrer">
+            열기
+          </a>
+        )}
+        <button type="button" className="quiet small" onClick={(): void => void copy()}>
+          {copied ?? "복사"}
+        </button>
+      </div>
     );
   }
   return item.url ? (

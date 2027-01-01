@@ -16,12 +16,20 @@ interface Member {
   host: boolean;
   /** host만 값이 있다. 짝으로 정한 기기의 id */
   guest: string | null;
+  /** 마지막으로 presence를 올린 시각. 화면에 돌아올 때마다 새로 올라온다 */
+  at: number | null;
 }
 
 export class Pairing {
   readonly relay: SupabaseRelay;
   partner: PeerInfo | null = null;
   state: PairingState = "waiting";
+  /** 연결 채널에 접속하지 못한 상태 */
+  offline: boolean = false;
+  /** guest만 쓴다. host가 마지막으로 presence를 올린 시각 */
+  hostStamp: number | null = null;
+  /** 채널에 한 번이라도 들어갔는지. 들어가기 전에는 track을 부를 수 없다 */
+  private joined: boolean = false;
   private readonly channel: RealtimeChannel;
   /** host가 정한 짝의 id. 한 번 정하면 바꾸지 않는다 (코드를 닫는다) */
   private locked: string | null = null;
@@ -31,10 +39,12 @@ export class Pairing {
     readonly code: string,
     readonly isHost: boolean,
     private readonly me: PeerInfo,
+    /** 이 채널에서 쓰는 내 id. guest는 다시 들어와도 같은 값이다 */
+    readonly selfId: string,
     private readonly log: (message: string) => void,
   ) {
-    this.channel = db.channel(`pair:${code}`, { config: { presence: { key: me.id }, broadcast: { self: false } } });
-    this.relay = new SupabaseRelay(this.channel, me.id);
+    this.channel = db.channel(`pair:${code}`, { config: { presence: { key: selfId }, broadcast: { self: false } } });
+    this.relay = new SupabaseRelay(this.channel, selfId);
   }
 
   /** 숫자 6자리 */
@@ -44,7 +54,7 @@ export class Pairing {
   }
 
   /**
-   * @param onPartner 상대 목록이 바뀔 때마다 부른다 (partner, state를 다시 읽는다)
+   * @param onPartner 상대 목록이나 접속 상태가 바뀔 때마다 부른다 (partner, state, offline을 다시 읽는다)
    * @param onSignal  채널로 온 offer/answer/ready
    */
   start(onPartner: () => void, onSignal: (payload: unknown) => void): void {
@@ -55,8 +65,18 @@ export class Pairing {
     this.channel.on("broadcast", { event: SIGNAL_EVENT }, (message: { [key: string]: unknown }): void => onSignal(message.payload));
     this.channel.subscribe((status: string): void => {
       this.log(`연결 채널 상태: ${status}`);
-      if (status === "SUBSCRIBED") this.track();
+      this.offline = status !== "SUBSCRIBED";
+      if (status === "SUBSCRIBED") {
+        this.joined = true;
+        this.track();
+      }
+      onPartner();
     });
+  }
+
+  /** 화면에 돌아왔다고 상대에게 알린다 (presence를 다시 올린다) */
+  announce(): void {
+    if (this.joined) this.track();
   }
 
   close(): void {
@@ -65,16 +85,21 @@ export class Pairing {
   }
 
   private track(): void {
-    const { id, name, device, ip }: PeerInfo = this.me;
-    void this.channel.track({ id, name, device, ip, host: this.isHost, guest: this.locked });
+    const { name, device, ip }: PeerInfo = this.me;
+    void this.channel.track({ id: this.selfId, name, device, ip, host: this.isHost, guest: this.locked, at: Date.now() });
   }
 
   private onPresence(): void {
     const members: Member[] = [];
     for (const [key, metas] of Object.entries(this.channel.presenceState())) {
-      if (key === this.me.id || metas.length === 0) continue;
+      if (key === this.selfId || metas.length === 0) continue;
       const meta: Record<string, unknown> = metas[metas.length - 1];
-      members.push({ info: toPeerInfo(key, meta), host: meta.host === true, guest: typeof meta.guest === "string" ? meta.guest : null });
+      members.push({
+        info: toPeerInfo(key, meta),
+        host: meta.host === true,
+        guest: typeof meta.guest === "string" ? meta.guest : null,
+        at: typeof meta.at === "number" ? meta.at : null,
+      });
     }
 
     if (this.isHost) {
@@ -94,7 +119,8 @@ export class Pairing {
 
     const host: Member | undefined = members.find((m: Member): boolean => m.host);
     if (!host || host.guest === null) return; // 아직 없거나 잠깐 빠졌으면 하던 상태를 둔다
-    if (host.guest === this.me.id) {
+    if (host.guest === this.selfId) {
+      this.hostStamp = host.at;
       this.partner = host.info;
       this.state = "paired";
     } else {

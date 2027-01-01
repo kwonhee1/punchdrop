@@ -9,7 +9,7 @@ import { CONNECTION_TYPES, type ConnectionType, type ConnectionTypes, type Hands
 import { ConnectionFactory } from "./connection-factory";
 import type { DataPunchConnection } from "./data-punch-connection";
 import type { VideoPunchConnection } from "./video-punch-connection";
-import { deviceLabel, newId, randomName } from "./identity";
+import { deviceLabel, guestId, newId, randomName } from "./identity";
 import { probePublicIp } from "./ice";
 import { LogStore } from "./log-store";
 import { Message } from "./message";
@@ -89,6 +89,10 @@ export interface Snapshot {
   punchTest: TestState;
   server: ServerStatus;
   logs: readonly string[];
+  /** 연결 채널에 접속하지 못한 상태 */
+  offline: boolean;
+  /** 상대가 '연결 끊기'를 눌러 처음 화면으로 온 상태 */
+  partnerLeft: boolean;
 }
 
 export interface PeerManagerConfig {
@@ -121,6 +125,9 @@ export class PeerManager {
   private ipReady: Promise<void> = Promise.resolve();
   private readonly listeners = new Set<() => void>();
   private logs: string[] = [];
+  private partnerLeft: boolean = false;
+  /** 마지막으로 연결을 걸 때 본 host의 hostStamp. 아직 건 적이 없으면 undefined */
+  private dialedStamp: number | null | undefined = undefined;
   private watchdog: ReturnType<typeof setInterval> | null = null;
   private gen = 0; // start/stop마다 증가. 이전 start의 늦은 콜백을 무시하는 데 쓴다.
   private snapshot: Snapshot;
@@ -167,6 +174,7 @@ export class PeerManager {
     this.tester.start();
     this.usage.visit();
     this.watchdog = setInterval((): void => this.check(), WATCH_INTERVAL_MS);
+    document.addEventListener("visibilitychange", this.onVisible);
 
     this.ipReady = probePublicIp().then(
       (ip: string | null): void => {
@@ -195,6 +203,7 @@ export class PeerManager {
   private close(): void {
     if (this.watchdog) clearInterval(this.watchdog);
     this.watchdog = null;
+    document.removeEventListener("visibilitychange", this.onVisible);
     this.leave();
   }
 
@@ -220,6 +229,7 @@ export class PeerManager {
   disconnect(): void {
     const transfer: MessageTransfer | null = this.transfer;
     const pairing: Pairing | null = this.pairing;
+    this.partnerLeft = false;
     if (!transfer || !this.conns.tcp?.connection.isArrive()) {
       this.leave();
       return;
@@ -239,31 +249,58 @@ export class PeerManager {
     const db: SupabaseClient | null = this.db;
     if (!db) return;
     this.leave();
-    const pairing: Pairing = new Pairing(db, code, isHost, this.me, (message: string): void => this.log(message));
+    this.partnerLeft = false;
+    this.dialedStamp = undefined;
+    const selfId: string = isHost ? this.me.id : guestId(code);
+    const pairing: Pairing = new Pairing(db, code, isHost, this.me, selfId, (message: string): void => this.log(message));
     this.pairing = pairing;
     this.emit();
     void this.ipReady.then((): void => {
       if (this.pairing !== pairing) return; // 그사이에 그만뒀다
-      let dialed: boolean = false;
       pairing.start(
         (): void => {
           if (this.pairing !== pairing) return;
-          // 연결은 코드를 입력한 쪽이 건다
-          if (!dialed && !pairing.isHost && pairing.state === "paired") {
-            dialed = true;
-            this.run(() => this.open("tcp"));
-          }
+          this.dial(pairing);
           this.emit();
         },
         (payload: unknown): void => {
           const message: RelayMessage | null = toRelayMessage(payload);
           // 짝이 보낸 것만 받는다
-          if (this.pairing !== pairing || !message || message.to !== this.me.id || message.from !== pairing.partner?.id) return;
+          if (this.pairing !== pairing || !message || message.to !== pairing.selfId || message.from !== pairing.partner?.id) return;
           this.run(() => this.handleSignal(message));
         },
       );
     });
   }
+
+  /**
+   * 연결은 코드를 입력한 쪽이 건다. 처음 짝이 됐을 때 걸고,
+   * 만든 쪽이 화면에 돌아와 presence를 새로 올렸는데 연결되어 있지 않으면 다시 건다.
+   */
+  private dial(pairing: Pairing): void {
+    if (this.pairing !== pairing || pairing.isHost || pairing.state !== "paired") return;
+    if (pairing.hostStamp === this.dialedStamp) return;
+    const conn: DataPunchConnection | undefined = this.get("tcp");
+    if (conn) {
+      // 연결되어 있을 때 온 알림은 흘려보낸다. 불안정한 동안 온 것은 끊긴 뒤에 쓴다.
+      if (conn.connection.isArrive()) this.dialedStamp = pairing.hostStamp;
+      return;
+    }
+    if (this.attempts.get("tcp")?.answered) return; // 이미 펀칭 중이면 끝나기를 기다린다
+    this.dialedStamp = pairing.hostStamp;
+    this.run(() => this.open("tcp"));
+  }
+
+  /** 다른 앱이나 탭에 갔다가 돌아왔다. 상대에게 알리고, 끊겨 있으면 다시 건다. */
+  private onVisible = (): void => {
+    const pairing: Pairing | null = this.pairing;
+    if (!pairing || document.visibilityState !== "visible") return;
+    pairing.announce();
+    const lost: boolean = this.view?.state === "failed" || this.view?.state === "closed";
+    if (lost && !pairing.isHost && pairing.state === "paired" && !this.conns.tcp && !this.attempts.has("tcp")) {
+      this.run(() => this.open("tcp"));
+    }
+  };
 
   /** 지금의 짝, 연결, 주고받은 목록을 모두 정리한다 */
   private leave(): void {
@@ -378,7 +415,8 @@ export class PeerManager {
       return;
     }
     // 양쪽이 동시에 건 경우(영상 연결): id가 작은 쪽의 offer만 살린다
-    if (current?.isCaller && !current.answered && this.me.id < message.from) {
+    const selfId: string = this.pairing?.selfId ?? this.me.id;
+    if (current?.isCaller && !current.answered && selfId < message.from) {
       this.log(`동시 연결 시도: 내 ${message.connection} offer를 유지`);
       return;
     }
@@ -424,8 +462,11 @@ export class PeerManager {
       if (type === "tcp") this.setView({ state: "failed", reason });
       else this.setView({ screenNote: `영상 연결 실패: ${reason}` });
     } finally {
-      if (!superseded()) this.attempts.delete(type);
+      const latest: boolean = !superseded();
+      if (latest) this.attempts.delete(type);
       pairing?.relay.cancel(attempt.route);
+      // 펀칭 중에 만든 쪽이 돌아왔다고 알렸으면 실패한 뒤 한 번 더 건다
+      if (latest && type === "tcp" && pairing) this.dial(pairing);
     }
   }
 
@@ -519,7 +560,10 @@ export class PeerManager {
       }
       this.dropConn(type);
       this.log(`[${this.tag()}] ${type} 연결 끊김 (${states})`);
-      if (type === "tcp") this.setView({ state: "closed", unstable: false, remoteScreen: null });
+      if (type === "tcp") {
+        this.setView({ state: "closed", unstable: false, remoteScreen: null });
+        if (this.pairing) this.dial(this.pairing);
+      }
       if (type === "udp") {
         this.setView({ remoteScreen: null });
         this.stopScreenShare();
@@ -551,6 +595,7 @@ export class PeerManager {
       case "notice":
         if (message.data === BYE) {
           this.log(`[${this.tag()}] 상대가 연결을 끊음`);
+          this.partnerLeft = true;
           this.leave();
         } else if (message.data === SCREEN_OFF) {
           // 상대가 화면 공유를 멈췄다고 tcp로 알려 온 경우
@@ -610,6 +655,8 @@ export class PeerManager {
       punchTest: this.tester?.punchTest ?? IDLE_TEST,
       server: this.tester?.server ?? "checking",
       logs: this.logs,
+      offline: this.pairing?.offline ?? false,
+      partnerLeft: this.partnerLeft,
     };
   }
 }
