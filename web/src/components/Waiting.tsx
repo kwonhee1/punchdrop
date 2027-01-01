@@ -1,6 +1,5 @@
 import { QRCodeSVG } from "qrcode.react";
 import { useEffect, useState, type JSX } from "react";
-import { shareAddress } from "../lib/format";
 import type { PeerManager, Snapshot } from "../lib/peer-manager";
 
 export const FAIL_HINT: string =
@@ -66,11 +65,6 @@ export function Waiting({ manager, snapshot }: { manager: PeerManager; snapshot:
       <h2>{isHost ? "내 코드" : "입력한 코드"}</h2>
       <div className="code">{code && `${code.slice(0, 3)} ${code.slice(3)}`}</div>
       {inviting && <QRCodeSVG className="qr" value={joinUrl} size={196} level="M" marginSize={4} title="연결 주소 QR 코드" />}
-      {inviting && (
-        <p className="meta">
-          다른 기기에서 열 주소 <b className="address">{shareAddress()}</b>
-        </p>
-      )}
       <p className={stopped ? "meta stop" : "meta"} role="status">
         {status}
       </p>

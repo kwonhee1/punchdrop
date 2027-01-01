@@ -1,5 +1,4 @@
 import { useState, type ChangeEvent, type FormEvent, type JSX } from "react";
-import { shareAddress } from "../lib/format";
 import { isTouch } from "../lib/identity";
 import type { PeerManager, Snapshot } from "../lib/peer-manager";
 import { DevicePair } from "./icons";
@@ -23,9 +22,6 @@ export function Start({ manager, snapshot }: { manager: PeerManager; snapshot: S
         <h2>로그인 없이 공용 PC·남의 PC로 파일과 링크 보내기</h2>
         <DevicePair />
         <p className="meta">파일(여러 개)·글·링크 · 휴대폰·태블릿·PC 브라우저</p>
-        <p className="meta">
-          다른 기기에서 열 주소 <b className="address">{shareAddress()}</b>
-        </p>
         <p className="meta">
           이 기기: {snapshot.me.name} · {snapshot.me.device}
         </p>

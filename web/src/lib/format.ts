@@ -1,8 +1,3 @@
-/** 다른 기기에서 열 주소. 사람이 옮겨 칠 수 있게 https://, index.html, 끝의 /를 뺀다. */
-export function shareAddress(): string {
-  return `${window.location.host}${window.location.pathname}`.replace(/index\.html$/, "").replace(/\/$/, "");
-}
-
 /** 글 전체가 http, https 주소 하나면 그 주소, 아니면 null */
 export function linkOf(text: string): string | null {
   const value: string = text.trim();
